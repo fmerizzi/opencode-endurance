@@ -144,7 +144,7 @@ never talks to the server plugin directly; it derives everything from session da
 - **Tokens** — sums `assistant.tokens` for messages after the last real user prompt:
   `input + output + reasoning + cache.read + cache.write`, matching OpenCode's
   `TokenUsage.total()`. The total resets with a new task and is formatted compactly
-  (`950`, `12.4k`, `1.2M`). Child-session and auxiliary usage is excluded.
+  (`950`, `12.4k`, `1.2M`) in a muted orange. Child-session and auxiliary usage is excluded.
 - **`/goal`** — when a native goal is active, the plugin's footer is hidden so there is only one
   status for the session.
 

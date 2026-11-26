@@ -60,11 +60,11 @@ the TPS meter:
 
 | Display | Meaning |
 | --- | --- |
-| `● 0/25 00:12 4.2k tok` | Solver is generating (green dot) |
-| `● 3/25 07:42 18.7k tok` | Waiting between continuations, or paused (yellow dot) |
-| `● ✓ 12:18 64.1k tok` | `JOB COMPLETED` reached (cyan dot) |
-| `● 25/25 1:02:03 212k tok` | Continuation cap reached (red dot) |
-| `● ! 04:51 9.8k tok` | The last execution failed, or timed out from inactivity (red) |
+| `● 0/25 - 00:12 - 4.2k tok` | Solver is generating (green dot) |
+| `● 3/25 - 07:42 - 18.7k tok` | Waiting between continuations, or paused (yellow dot) |
+| `● ✓ - 12:18 - 64.1k tok` | `JOB COMPLETED` reached (cyan dot) |
+| `● 25/25 - 1:02:03 - 212k tok` | Continuation cap reached (red dot) |
+| `● ! - 04:51 - 9.8k tok` | The last execution failed, or timed out from inactivity (red) |
 
 The count and phase come from session metadata (`opencode.continue`), with a message-history
 fallback for older sessions. The status is hidden for every session that is not running the
@@ -74,8 +74,8 @@ active.
 The token total is scoped to the current solver run: it sums the assistant messages after the
 last real user prompt, including input, output, reasoning, and cache reads/writes (the same
 formula as OpenCode's `TokenUsage.total()`). It resets when you start a new task and is
-formatted compactly (`950`, `12.4k`, `1.2M`). Subagent child sessions and auxiliary usage
-such as title generation are not included.
+formatted compactly (`950`, `12.4k`, `1.2M`) and shown in a muted orange. Subagent child
+sessions and auxiliary usage such as title generation are not included.
 
 The timer starts at the last real user task and includes all continuations. It
 freezes when the run stops (done, failed, interrupted, capped, or paused) and resets when you

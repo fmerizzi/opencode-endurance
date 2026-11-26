@@ -344,6 +344,7 @@ function StatusView(props: { sessionID?: string }) {
   })
 
   const errorColor = () => ctx.theme.text.feedback?.error?.base ?? ctx.theme.text.base
+  const tokenColor = () => ctx.theme.text.feedback?.warning?.base ?? ctx.theme.text.base
   const color = (value: Status) => {
     const feedback = ctx.theme.text.feedback
     if (value.capped) return feedback?.error?.base ?? ctx.theme.text.base
@@ -361,10 +362,16 @@ function StatusView(props: { sessionID?: string }) {
             {value().failed ? "!" : value().done ? "✓" : `${value().count}/${value().max}`}
           </text>
           <Show when={value().elapsed}>
+            <text fg={ctx.theme.text.muted}>-</text>
+          </Show>
+          <Show when={value().elapsed}>
             <text fg={ctx.theme.text.muted}>{value().elapsed}</text>
           </Show>
           <Show when={value().tokens > 0}>
-            <text fg={ctx.theme.text.muted}>{formatTokens(value().tokens)} tok</text>
+            <text fg={ctx.theme.text.muted}>-</text>
+          </Show>
+          <Show when={value().tokens > 0}>
+            <text fg={tokenColor()}>{formatTokens(value().tokens)} tok</text>
           </Show>
         </box>
       )}

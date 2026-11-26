@@ -1,4 +1,4 @@
-import type { SessionMessageInfo } from "@opencode/client"
+import type { SessionInfo, SessionMessageInfo } from "@opencode/client"
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import { Show, createMemo, createSignal, onCleanup } from "solid-js"
 
@@ -6,17 +6,38 @@ const MARKER = "JOB COMPLETED"
 const MAX = 25
 const CONTINUE_PREFIX = "Continue where you left off."
 const SCOPED_AGENT = "solver"
+const STATE_KEY = "opencode.continue"
 
 type Assistant = Extract<SessionMessageInfo, { type: "assistant" }>
 type Idle = Extract<SessionMessageInfo, { type: "idle" }>
 
+type ContinueState = {
+  status?: string
+  round?: number
+  max?: number
+  started?: number
+  taskUserID?: string
+  reason?: string
+  error?: string
+}
+
 type Status = {
   count: number
+  max: number
+  tokens: number
   done: boolean
   running: boolean
   capped: boolean
   failed: boolean
+  paused: boolean
   elapsed: string
+}
+
+type Tokens = {
+  input?: number
+  output?: number
+  reasoning?: number
+  cache?: { read?: number; write?: number }
 }
 
 function isDone(text: string): boolean {
@@ -27,9 +48,52 @@ function isDone(text: string): boolean {
   return lines.length > 0 && lines[lines.length - 1] === MARKER
 }
 
-function lastUserIndex(messages: SessionMessageInfo[]): number {
+function readState(session: SessionInfo | undefined): ContinueState | undefined {
+  const raw = session?.metadata?.[STATE_KEY]
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return
+  const value = raw as Record<string, unknown>
+  const status =
+    value.status === "running" ||
+    value.status === "done" ||
+    value.status === "capped" ||
+    value.status === "failed" ||
+    value.status === "paused"
+      ? value.status
+      : undefined
+  const round =
+    typeof value.round === "number" && Number.isFinite(value.round)
+      ? Math.max(0, Math.floor(value.round))
+      : undefined
+  const max =
+    typeof value.max === "number" && Number.isFinite(value.max) && value.max > 0
+      ? Math.floor(value.max)
+      : undefined
+  const started =
+    typeof value.started === "number" && Number.isFinite(value.started) ? value.started : undefined
+  return {
+    status,
+    round,
+    max,
+    started,
+    taskUserID: typeof value.taskUserID === "string" ? value.taskUserID : undefined,
+    reason: typeof value.reason === "string" ? value.reason : undefined,
+    error: typeof value.error === "string" ? value.error : undefined,
+  }
+}
+
+function goalActive(metadata: Record<string, unknown> | undefined): boolean {
+  const goal = metadata?.["opencode.goal"]
+  return (
+    typeof goal === "object" &&
+    goal !== null &&
+    (goal as { status?: unknown }).status === "active"
+  )
+}
+
+function lastPromptIndex(messages: SessionMessageInfo[]): number {
   for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].type === "user") return i
+    const message = messages[i]
+    if (message.type === "user" || message.type === "synthetic") return i
   }
   return -1
 }
@@ -61,8 +125,41 @@ function formatDuration(ms: number): string {
   return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`
 }
 
-function lastAssistant(messages: SessionMessageInfo[]): Assistant | undefined {
-  const start = lastUserIndex(messages)
+export function formatTokens(value: number): string {
+  const scaled = (input: number, unit: string) => {
+    const rounded = Math.round(input * 10) / 10
+    return `${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}${unit}`
+  }
+  const total = Math.max(0, Math.round(value))
+  if (total < 1000) return String(total)
+  if (total < 1_000_000) {
+    const thousands = total / 1000
+    return thousands >= 999.95 ? "1M" : scaled(thousands, "k")
+  }
+  return scaled(total / 1_000_000, "M")
+}
+
+export function tokenTotal(tokens: Tokens | undefined): number {
+  if (!tokens) return 0
+  return (
+    (tokens.input ?? 0) +
+    (tokens.output ?? 0) +
+    (tokens.reasoning ?? 0) +
+    (tokens.cache?.read ?? 0) +
+    (tokens.cache?.write ?? 0)
+  )
+}
+
+function lastAssistantOverall(messages: SessionMessageInfo[]): Assistant | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]
+    if (message.type === "assistant") return message
+  }
+  return
+}
+
+function lastAssistantAfterPrompt(messages: SessionMessageInfo[]): Assistant | undefined {
+  const start = lastPromptIndex(messages)
   for (let i = messages.length - 1; i > start; i--) {
     const message = messages[i]
     if (message.type === "assistant") return message
@@ -84,7 +181,12 @@ function continuationCount(messages: SessionMessageInfo[]): number {
   let count = 0
   for (let i = lastRealUser + 1; i < messages.length; i++) {
     const message = messages[i]
-    if (message.type === "user" && message.text.startsWith(CONTINUE_PREFIX)) count++
+    if (
+      (message.type === "user" || message.type === "synthetic") &&
+      message.text.startsWith(CONTINUE_PREFIX)
+    ) {
+      count++
+    }
   }
   return count
 }
@@ -135,10 +237,12 @@ function StatusView(props: { sessionID?: string }) {
       setFailure(event.data.sessionID, event.data.reason === "inactivity")
       bump()
     }),
+    ctx.data.on("session.metadata.updated", bump),
     ctx.data.on("session.inbox.enqueued", bump),
     ctx.data.on("session.agent.selected", bump),
     ctx.data.on("session.status", bump),
     ctx.data.on("session.idle", bump),
+    ctx.data.on("session.usage.updated", bump),
     ctx.data.on("session.deleted", (event) => {
       setFailure(event.data.sessionID, false)
       bump()
@@ -153,14 +257,30 @@ function StatusView(props: { sessionID?: string }) {
     if (!sessionID) return
 
     const session = ctx.data.session.get(sessionID)
+    if (!session) return
+    if (session.parentID) return
+    if (goalActive(session.metadata)) return
+
     const messages = ctx.data.session.message.list(sessionID)
-    const assistant = lastAssistant(messages)
-    const agent = session?.agent ?? assistant?.agent
+    const assistant = lastAssistantAfterPrompt(messages)
+    const fallbackAssistant = assistant ?? lastAssistantOverall(messages)
+    const agent = session.agent ?? fallbackAssistant?.agent
     if (agent !== SCOPED_AGENT) return
 
-    const count = continuationCount(messages)
-    const done = isDone(assistantText(assistant))
+    const state = readState(session)
+    const realUserIndex = lastRealUserIndex(messages)
+    const realUser = realUserIndex >= 0 ? messages[realUserIndex] : undefined
+    const newTask = Boolean(realUser && realUser.id !== state?.taskUserID)
+    const active = newTask ? undefined : state
+    const count = newTask
+      ? 0
+      : Math.max(0, Math.floor(active?.round ?? continuationCount(messages)))
+    const max = active?.max && active.max > 0 ? active.max : MAX
     const running = ctx.data.session.status(sessionID) === "running"
+
+    const done = Boolean(active?.status === "done" || isDone(assistantText(assistant)))
+    const paused = !newTask && active?.status === "paused"
+    const capped = !done && (count >= max || (!newTask && active?.status === "capped"))
 
     // Live failures come from events because a failed turn may not persist an
     // idle message. Historical failures fall back to the assistant record and
@@ -171,13 +291,31 @@ function StatusView(props: { sessionID?: string }) {
         ? assistant.error.type !== "aborted"
         : assistant?.finish === "error"
 
-    const realUser = lastRealUserIndex(messages)
-    const startIndex = realUser >= 0 ? realUser : lastUserIndex(messages)
-    const start = startIndex >= 0 ? messages[startIndex].time.created : undefined
+    const startIndex = realUserIndex >= 0 ? realUserIndex : lastPromptIndex(messages)
+    const messageStart = startIndex >= 0 ? messages[startIndex].time.created : undefined
+    const stateStart = !newTask && active?.started ? active.started : undefined
+    const start = messageStart ?? stateStart
+
+    // Tokens are scoped to the current solver run: everything the assistant spent
+    // after the last real user prompt. Cache reads/writes are included to match
+    // OpenCode's own TokenUsage.total().
+    let tokens = 0
+    if (startIndex >= 0) {
+      for (let i = startIndex + 1; i < messages.length; i++) {
+        const message = messages[i]
+        if (message.type === "assistant") tokens += tokenTotal(message.tokens)
+      }
+    }
+
     const lastIdle = lastIdleAfter(messages, startIndex)
-    const failed = failures()[sessionID] === true || historicalFailure || lastIdle?.outcome === "failed"
-    const interrupted = lastIdle?.outcome === "interrupted" || assistant?.error?.type === "aborted"
-    const finished = done || failed || count >= MAX || interrupted
+    const failed =
+      (!newTask && active?.status === "failed") ||
+      failures()[sessionID] === true ||
+      historicalFailure ||
+      lastIdle?.outcome === "failed"
+    const interrupted =
+      lastIdle?.outcome === "interrupted" || assistant?.error?.type === "aborted"
+    const finished = done || failed || capped || paused || interrupted
 
     let end = current
     if (finished && start !== undefined) {
@@ -194,10 +332,13 @@ function StatusView(props: { sessionID?: string }) {
 
     return {
       count,
+      max,
+      tokens,
       done,
       running,
-      capped: count >= MAX && !done,
+      capped: capped && !done,
       failed,
+      paused,
       elapsed: start === undefined ? "" : formatDuration(end - start),
     }
   })
@@ -217,10 +358,13 @@ function StatusView(props: { sessionID?: string }) {
         <box flexDirection="row" flexShrink={0} gap={1}>
           <text fg={value().failed ? errorColor() : color(value())}>●</text>
           <text fg={value().failed ? errorColor() : ctx.theme.text.muted}>
-            {value().failed ? "!" : value().done ? "✓" : `${value().count}/${MAX}`}
+            {value().failed ? "!" : value().done ? "✓" : `${value().count}/${value().max}`}
           </text>
           <Show when={value().elapsed}>
             <text fg={ctx.theme.text.muted}>{value().elapsed}</text>
+          </Show>
+          <Show when={value().tokens > 0}>
+            <text fg={ctx.theme.text.muted}>{formatTokens(value().tokens)} tok</text>
           </Show>
         </box>
       )}

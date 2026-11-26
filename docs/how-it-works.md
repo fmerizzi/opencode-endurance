@@ -4,104 +4,114 @@ A deeper look at the internals of the `continue` plugin.
 
 ## Event flow
 
-The plugin subscribes to the OpenCode 2 event stream:
+The plugin registers one session hook and a small event subscription:
 
 ```
-session.execution.succeeded ──► the main loop: maybe send a continuation prompt
-session.idle ─────────────────► same handler (accepted as a fallback)
-session.execution.failed ─────► log the terminal error, no retry
-session.execution.interrupted ► log the reason, no retry
-session.deleted ──────────────► drop the session's state
+experimental.idle ─────────────► continue the solver before the session goes idle
+session.execution.failed ──────► log, mark the run failed, no retry
+session.execution.interrupted ─► log; inactivity marks failed, user abort pauses
+session.deleted ───────────────► drop in-flight bookkeeping
 ```
 
-There is no `chat.params` hook. The agent is read from the session itself when
-the completion event arrives.
+There is no `chat.params` hook. The agent is read from the session itself when the idle hook
+fires.
 
-### Terminal failures
+### Why the idle hook
 
-`session.execution.failed` carries a structured error (`type`, `message`,
-optional `status` and `response.body`). The plugin logs it and stops; it does
-not retry provider errors. `session.execution.interrupted` carries the reason
-(`user`, `inactivity`, `shutdown`, `superseded`); those are logged but never
-turned into a new prompt. OpenCode already retries transient stream errors
-before a turn is reported as failed.
+OpenCode 2.3+ runs subagents in the background and can keep timed-out shell commands running.
+A plugin that waits for `session.execution.succeeded` or `session.idle` and then calls
+`session.prompt` can land at a boundary where the session is not ready: the prompt is queued,
+stranded, or rejected. Because the old loop marked the assistant turn as handled before the
+prompt, one such failure stopped the loop until the user sent another message.
 
-### Agent gate
+The `experimental.idle` hook runs when the session has finished model work and has no pending
+input, just before it goes idle. Input admitted there — such as `session.synthetic(...)` — runs
+in the same execution instead of letting the session go idle. That is the only continuation
+path now.
 
-On a completion event, the plugin reads the session:
+The native `/goal` plugin uses the same pattern and is a useful reference implementation.
 
-```ts
-const session = await ctx.session.get({ sessionID })
-```
+### Background work
 
-It then reads the stored conversation:
+`event.background` lists work still running for the session or its descendants:
 
-```ts
-const messages = await ctx.session.context({ sessionID })
-```
+- **Subagent** — return and let the hook run again when the child reports. The parent must not
+  race the child's result.
+- **Shell** — do not block. A long-running shell (a dev server, a training job) is not a reason
+  to stop the loop. The executor can poll it or continue other work.
+- **Code Mode / image / video** — treated like shells: informational only.
 
-The effective agent is `session.agent`, falling back to the `agent` field on the
-last assistant message. If it isn't `SCOPED_AGENT`, the plugin returns
-immediately. This means switching away from the solver stops the loop at the
-next completion event.
+## Gates
 
-Global plugins are instantiated once per location. The plugin also compares the
-session's `projectID` with `ctx.location.project.id` so only the instance for
-the session's project acts; otherwise two instances would send two prompts.
+The pure `decideIdle()` function walks these gates, in order:
 
-### Completion handler
+1. **Root session** — a session with a `parentID` is a subagent child; ignore it.
+2. **Project gate** — only the plugin instance for the session's project acts. Global plugins
+   run once per location, so without this gate two instances could continue the same session.
+3. **`/goal` gate** — if `session.metadata["opencode.goal"].status === "active"`, the native
+   goal loop owns the session; ignore it.
+4. **Subagent gate** — if `event.background` contains a subagent, wait.
+5. **Agent gate** — the effective agent is `session.agent`, falling back to the last
+   assistant's agent. Anything other than `solver` is ignored. Switching away stops the loop;
+   switching back resumes it.
+6. **Current task** — the last real user message (one that does not start with
+   `Continue where you left off.`) identifies the run. A new real user task resets the round
+   count, start time, and handled-turn marker.
+7. **Terminal state** — for the same task, `done`, `capped`, and `failed` runs are not touched.
+8. **No reply** — if the last assistant is older than the latest prompt, the turn produced no
+   assistant message. Recover once, de-duplicated by the prompt id.
+9. **Error gate** — an assistant with `error` or `finish === "error"` is never re-prompted.
+10. **De-dup gate** — the same assistant turn is never continued twice. This absorbs duplicate
+    hook calls and background wakes.
+11. **Marker check** — if the reply's last non-empty line is `JOB COMPLETED`, mark the run done.
+12. **Cap gate** — at `MAX` continuations, mark the run capped and stop.
+13. **Empty reply** — no non-empty text, reasoning, or tool part → recovery prompt.
+14. **Continue** — admit one synthetic continuation and increment the round only after admission
+    succeeds.
 
-The heart of the plugin. When a turn finishes, the plugin walks a series of
-gates in order:
-
-1. **Stacking gate** — `s.running` → ignore. A continuation is already in flight.
-2. **Cap gate** — `s.iterations >= MAX` → ignore. Hard stop.
-3. **Session read** — pull the session; bail if the read fails.
-4. **Project gate** — only the plugin instance for the session's project acts.
-5. **Outcome gate** — if the trailing idle message reports `failed` or
-   `interrupted`, never re-prompt.
-6. **Current turn** — find the last `user` message and only look for an
-   `assistant` message *after* it. A previous assistant reply must not mask a
-   no-reply turn.
-7. **Agent gate** — effective agent isn't `solver` → ignore. Only the configured
-   agent is ever driven.
-8. **No assistant** — if the turn produced no assistant message, send the
-   recovery prompt. De-dup by the last user message ID.
-9. **Error gate** — if the assistant has an `error` or `finish === "error"`,
-   never re-prompt. Fighting an error just loops it.
-10. **De-dup gate** — if this assistant message ID was already handled, ignore.
-11. **Marker check** — if the reply's last non-empty line is `JOB COMPLETED`, log
-    and reset the counter. Done.
-12. **Meaningful content** — if the assistant has no non-empty text, reasoning,
-    or tool part, use the recovery prompt. Otherwise use the normal continue
-    prompt.
-13. **Continue** — wait `COOLDOWN_MS`, then send the prompt with
-    `ctx.session.prompt({ sessionID, text })`.
-
-Because `session.prompt` does not take an agent, the session keeps the agent it
-already has. The agent gate guarantees that is `solver`.
-
-### `session.deleted`
-
-Drops the session's state so the map doesn't grow unbounded.
+`session.prompt` is never used for continuations, so the plugin does not create user turns or
+race prompt admission.
 
 ## Per-session state
 
+State lives in session metadata, not a process map:
+
 ```ts
 {
-  iterations: number      // continuations sent this run (reset on done)
-  running: boolean        // a continuation prompt is in flight
-  seen: Set<string>       // assistant IDs and no-reply user IDs already handled
+  boot: string              // server process identifier, diagnostics only
+  status: "running" | "done" | "capped" | "failed" | "paused"
+  round: number             // continuations admitted this run
+  max: number
+  started: number           // epoch ms of the current run
+  updated: number
+  taskUserID?: string       // the real user message that started the run
+  lastHandledID?: string    // assistant id, or prompt id for a no-reply recovery
+  reason?: string
+  error?: string
 }
 ```
 
-State lives in a `Map<sessionID, …>` inside the plugin closure — no files, no
-external storage.
+It is stored under the `opencode.continue` key. Every write merges the current session metadata
+first, so keys owned by other plugins (including `opencode.goal`) are preserved. Metadata is
+the source of truth for the TUI and for the round count.
+
+### New tasks
+
+A new real user message resets `round` to 0, sets `started` to now, clears the handled id, and
+sets the run status to `running`. A new task can start after a done, capped, or failed run.
+Plugin continuations (`Continue where you left off.`) never count as new tasks.
+
+### Restarts
+
+If the server restarts while an execution is in flight, OpenCode resumes that execution and the
+idle hook continues the loop. If the session was already idle at restart time, the hook does not
+run for it. The plugin deliberately does not scan and auto-resume idle sessions; send one prompt
+to start the next turn. This avoids silently spending another 25 turns after a restart.
 
 ## Marker semantics
 
-`isDone()` splits the reply on newlines, trims each line, drops empties, and
-checks whether the **last** remaining line exactly equals `MARKER`.
+`isDone()` splits the reply on newlines, trims each line, drops empties, and checks whether the
+**last** remaining line exactly equals `MARKER`.
 
 ```
 "…all tests pass.\nJOB COMPLETED"      → done
@@ -109,66 +119,56 @@ checks whether the **last** remaining line exactly equals `MARKER`.
 "JOB COMPLETED"                        → done
 ```
 
-Requiring the marker as the final line means the model has to commit to it — a
-passing mention mid-sentence can't end the run.
-
-## Why each gate exists
-
-| Gate | Failure mode it prevents |
-| --- | --- |
-| Agent gate | Driving sessions you didn't intend (e.g. a casual chat) |
-| Stacking gate | Two idle events racing → two prompts → context bloat |
-| Cap gate | A model that never emits the marker burning tokens forever |
-| Outcome/error gate | Re-prompting an aborted/errored turn into a loop |
-| Empty-reply recovery | A completed turn that produced no usable output going silent |
-| De-dup gate | The same turn triggering multiple continuations |
-| Cooldown | Hammering the API the instant idle fires |
+Requiring the marker as the final line means the model has to commit to it — a passing mention
+mid-sentence can't end the run. The `solver` agent's system prompt states the same rule up
+front, so it applies from the first turn rather than only after a continuation nudge.
 
 ## TUI status
 
-The TUI half lives in `plugin/tui.tsx` and is a separate `@opencode/plugin/tui`
-entrypoint. It never talks to the server plugin directly; it derives everything
-from the session data available to the TUI:
+The TUI half lives in `plugin/tui.tsx` and is a separate `@opencode/plugin/tui` entrypoint. It
+never talks to the server plugin directly; it derives everything from session data:
 
-- **Agent gate** — `session.agent`, falling back to the assistant after the last
-  user message. Anything other than `solver` renders nothing.
-- **Count** — user messages whose text starts with
-  `Continue where you left off.`, counted after the most recent real user
-  message. That is the same prompt the server plugin sends.
-- **Done** — the assistant after the last user message ends with
-  `JOB COMPLETED`. A previous turn's marker cannot leak through.
-- **Running** — `ctx.data.session.status(sessionID) === "running"`.
-- **Cap** — `count >= 25`.
-- **Failed** — `execution.failed` sets a live per-session flag;
-  `execution.interrupted` sets it only for the `inactivity` reason. Historical
-  failures fall back to an assistant `error`, `finish === "error"`, or a failed
-  idle outcome, except for `aborted`, so a deliberate user abort stays quiet.
-- **Elapsed** — starts at the last real user task's `time.created`. While the
-  run is active it counts against `Date.now()` on a 1-second ticker; when done,
-  failed, interrupted, or capped it freezes at the last assistant
-  `time.completed` or idle `time.created`. The format is `MM:SS`, or
-  `H:MM:SS` past an hour.
+- **Agent gate** — `session.agent`, falling back to the assistant after the latest prompt.
+  Anything other than `solver` renders nothing.
+- **Child gate** — sessions with a `parentID` render nothing.
+- **Count** — `opencode.continue.round`; falls back to counting user and synthetic messages
+  that start with `Continue where you left off.` for runs created before metadata existed.
+- **Done** — run status `done`, with the text marker as a fallback.
+- **Capped** — run status `capped` or `round >= max`.
+- **Failed** — run status `failed`, a live `execution.failed` signal, a historical assistant
+  error, or a failed idle outcome. `aborted` is excluded so a deliberate user abort stays quiet.
+- **Paused** — run status `paused`; the timer freezes and the footer stays yellow.
+- **Elapsed** — `started` from metadata, falling back to the last real user message's
+  `time.created`; when the run is finished it freezes at the last assistant `time.completed` or
+  idle `time.created`. The format is `MM:SS`, or `H:MM:SS` past an hour.
+- **Tokens** — sums `assistant.tokens` for messages after the last real user prompt:
+  `input + output + reasoning + cache.read + cache.write`, matching OpenCode's
+  `TokenUsage.total()`. The total resets with a new task and is formatted compactly
+  (`950`, `12.4k`, `1.2M`). Child-session and auxiliary usage is excluded.
+- **`/goal`** — when a native goal is active, the plugin's footer is hidden so there is only one
+  status for the session.
 
-The component subscribes to execution, idle, inbox, agent, and status events and
-bumps a Solid signal so the footer refreshes after each transition. It registers
-at `before: "prompt.footer.file"` rather than `after: "prompt.footer.status"`.
-The TPS meter is an `after: "prompt.footer.status"` claim, so anchoring before
-the next footer sibling puts the continue status to its right without depending
-on plugin load order.
-
-There is no stall watchdog. A request that hangs with no events at all is not
-interrupted, so a slow model is never cut off.
+The component subscribes to execution, idle, inbox, agent, status, usage, and
+`metadata.updated` events and bumps a Solid signal so the footer refreshes after each
+transition. It registers at
+`before: "prompt.footer.file"` rather than `after: "prompt.footer.status"`. The TPS meter is an
+`after: "prompt.footer.status"` claim, so anchoring before the next footer sibling puts the
+continue status to its right without depending on plugin load order.
 
 ## Known failure visibility
 
-OpenCode retries transient stream errors internally. Only terminal failures are
-reported to the plugin. Those are logged and surfaced in the footer as `● !`;
-they are not retried. A session runner that dies without emitting an execution
-event is outside what the plugin can observe.
+OpenCode retries transient stream errors internally. Only terminal failures are reported to the
+plugin. Those are logged, written to session metadata as `status: "failed"`, and surfaced in the
+footer as `● !`; they are not retried. An admission failure (the synthetic continuation cannot
+be admitted) is also recorded, so the footer shows `!` instead of stopping silently.
+
+There is no stall watchdog. A request that hangs with no events at all is not interrupted, so a
+slow model is never cut off.
 
 ## Extension ideas
 
 - **Custom markers per agent** — make `MARKER` a plugin option read from `ctx.options`.
 - **Per-agent scoping** — drive multiple agents, each with its own cap and marker.
-- **Progress logging** — emit a `console.log` per continuation with a short summary of the last turn.
-- **Stall watchdog** — optionally interrupt a run that produces no activity for N minutes. Omitted by design so slow models are never cut off.
+- **Progress logging** — emit a short summary of the last turn per continuation.
+- **Stall watchdog** — optionally interrupt a run that produces no activity for N minutes.
+  Omitted by design so slow models are never cut off.

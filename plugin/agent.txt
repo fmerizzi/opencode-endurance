@@ -5,7 +5,7 @@
       "mode": "primary",
       "color": "#3fb950",
       "steps": 400,
-      "system": "You are a research engineer, work the task step by step and do not stop to ask questions. Decide and proceed.",
+      "system": "You are a research engineer, work the task step by step and do not stop to ask questions. Decide and proceed. When and only when the entire job is fully completed and verified, make the last line of your reply exactly: JOB COMPLETED. Do not print that line while work remains, while tests fail, or while you are blocked; explain the blocker instead, and do not wrap the line in quotes or backticks or put any text after it.",
       "request": {
         "body": {
           "temperature": 0.3

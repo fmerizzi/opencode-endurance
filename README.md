@@ -1,12 +1,15 @@
-# continue
+# Endurance
 
-Auto-continues an [OpenCode 2](https://opencode.ai) agent until it declares the job done.
+**Endurance (Resistenza) for [OpenCode 2](https://opencode.ai)** — keeps a long-running agent
+moving until it declares the job done.
 
-Point a long-running task at a scoped agent, and `continue` keeps nudging it forward one
-"don't give up, continue where you left off" prompt at a time, until the agent ends its reply
-with the exact line `JOB COMPLETED`. This is particularly useful to have a single agent work
-at a problem for long periods of time without interruptions. The plugin was built with
-Qwen 3.8 27B local models in mind.
+Point a complex task at the `endurance` agent, and Endurance keeps nudging it forward one
+"continue where you left off" turn at a time until the agent ends its reply with the exact line
+`JOB COMPLETED`. It restarts stalled runs, records failures instead of stopping silently, and
+shows live run statistics in the footer: continuations, elapsed time, and total tokens.
+
+It is particularly useful for long, open-ended tasks where a single agent should keep working
+without interruptions. The plugin was built with Qwen 3.8 27B local models in mind.
 
 Requires **OpenCode 2.4.1 or newer**.
 
@@ -16,7 +19,7 @@ Requires **OpenCode 2.4.1 or newer**.
 model turn finishes
         │
         ▼
-experimental.idle hook ──► is this the solver agent? ──► did the reply end with JOB COMPLETED?
+experimental.idle hook ──► is this the endurance agent? ──► did the reply end with JOB COMPLETED?
         │ no → ignore                    │ yes → mark done, stop
         │                                │ no → admit a synthetic continuation
         ▼                                ▼
@@ -25,8 +28,8 @@ experimental.idle hook ──► is this the solver agent? ──► did the rep
 
 1. **Continues before idle** — the plugin uses OpenCode's `experimental.idle` session hook, so
    it acts before the session goes idle. It does not race a post-idle `session.prompt`.
-2. **Scoped to one agent** — by default only the `solver` agent is driven; every other session
-   is ignored. Subagent child sessions are ignored too; the parent waits for them.
+2. **Scoped to one agent** — by default only the `endurance` agent is driven; every other
+   session is ignored. Subagent child sessions are ignored too; the parent waits for them.
 3. **Marker detection** — the run ends only when `JOB COMPLETED` is the *last non-empty line*
    of the reply, so the model can't trip it by mentioning the phrase mid-sentence.
 4. **Bounded** — a hard cap of 25 continuations and no stacking while one is in flight.
@@ -55,32 +58,32 @@ switch models mid-session without breaking the loop.
 
 ## Footer status
 
-The TUI half shows the active solver run in the prompt footer, immediately to the right of
+The TUI half shows the active endurance run in the prompt footer, immediately to the right of
 the TPS meter:
 
 | Display | Meaning |
 | --- | --- |
-| `● 0/25 - 00:12 - 4.2k tok` | Solver is generating (green dot) |
+| `● 0/25 - 00:12 - 4.2k tok` | Endurance is generating (green dot) |
 | `● 3/25 - 07:42 - 18.7k tok` | Waiting between continuations, or paused (yellow dot) |
 | `● ✓ - 12:18 - 64.1k tok` | `JOB COMPLETED` reached (cyan dot) |
 | `● 25/25 - 1:02:03 - 212k tok` | Continuation cap reached (red dot) |
 | `● ! - 04:51 - 9.8k tok` | The last execution failed, or timed out from inactivity (red) |
 
-The count and phase come from session metadata (`opencode.continue`), with a message-history
-fallback for older sessions. The status is hidden for every session that is not running the
-`solver` agent and for subagent child sessions. It is also hidden while a native `/goal` is
-active.
+The count and phase come from session metadata (`fmerizzi.endurance`, with a read fallback to
+the older `opencode.continue` key), plus a message-history fallback for very old sessions. The
+status is hidden for every session that is not running the `endurance` agent and for subagent
+child sessions. It is also hidden while a native `/goal` is active.
 
-The token total is scoped to the current solver run: it sums the assistant messages after the
-last real user prompt, including input, output, reasoning, and cache reads/writes (the same
-formula as OpenCode's `TokenUsage.total()`). It resets when you start a new task and is
-formatted compactly (`950`, `12.4k`, `1.2M`) and shown in a muted orange. Subagent child
+The token total is scoped to the current endurance run: it sums the assistant messages after
+the last real user prompt, including input, output, reasoning, and cache reads/writes (the
+same formula as OpenCode's `TokenUsage.total()`). It resets when you start a new task, is
+formatted compactly (`950`, `12.4k`, `1.2M`), and is shown in a muted orange. Subagent child
 sessions and auxiliary usage such as title generation are not included.
 
-The timer starts at the last real user task and includes all continuations. It
-freezes when the run stops (done, failed, interrupted, capped, or paused) and resets when you
-start a new task. Because it is computed from message timestamps and session state, it also
-works when you reopen an older session.
+The timer starts at the last real user task and includes all continuations. It freezes when
+the run stops (done, failed, interrupted, capped, or paused) and resets when you start a new
+task. Because it is computed from message timestamps and session state, it also works when you
+reopen an older session.
 
 ## Empty replies and failures
 
@@ -123,15 +126,27 @@ should not silently spend another 25 turns.
 
 ## Install
 
+### From npm
+
+Once published, add the package to `opencode.json(c)`:
+
+```jsonc
+{
+  "plugins": ["opencode-endurance"]
+}
+```
+
+### From this checkout
+
 OpenCode 2 discovers `.ts` files under `.opencode/plugins/`, and TUI plugins use the package
 layout with a `tui` entrypoint. Copy both halves:
 
 ```sh
 # per project
-mkdir -p .opencode/plugins/continue-tui
-cp plugin/continue.ts .opencode/plugins/
-cp plugin/tui.tsx .opencode/plugins/continue-tui/
-cp plugin/tui-package.json .opencode/plugins/continue-tui/package.json
+mkdir -p .opencode/plugins/endurance-tui
+cp plugin/endurance.ts .opencode/plugins/
+cp plugin/tui.tsx .opencode/plugins/endurance-tui/
+cp plugin/tui-package.json .opencode/plugins/endurance-tui/package.json
 ```
 
 Or globally, from this checkout:
@@ -140,23 +155,24 @@ Or globally, from this checkout:
 npm run deploy
 ```
 
-`deploy` installs the server plugin at `~/.config/opencode/plugins/continue.ts` and the TUI
-package at `~/.config/opencode/plugins/continue-tui/`.
+`deploy` installs the server plugin at `~/.config/opencode/plugins/endurance.ts` and the TUI
+package at `~/.config/opencode/plugins/endurance-tui/`. It backs up and removes the old
+`continue.ts` / `continue-tui/` files so OpenCode does not load two TUI plugins.
 
 ## Agent
 
-Add the `solver` agent to your `opencode.json(c)` using the native V2 shape:
+Add the `endurance` agent to your `opencode.json(c)` using the native V2 shape:
 
 ```jsonc
 {
   "agents": {
-    "solver": {
-      "description": "Autonomous problem solver for long-running open-ended tasks",
+    "endurance": {
+      "description": "Autonomous endurance agent for long-running open-ended tasks",
       "model": "llama-local/qwen3.8-27b",
       "mode": "primary",
       "color": "#3fb950",
       "steps": 400,
-      "system": "You are a research engineer, work the task step by step and do not stop to ask questions. Decide and proceed. When and only when the entire job is fully completed and verified, make the last line of your reply exactly: JOB COMPLETED. Do not print that line while work remains, while tests fail, or while you are blocked; explain the blocker instead, and do not wrap the line in quotes or backticks or put any text after it.",
+      "system": "You are Endurance, a research engineer, work the task step by step and do not stop to ask questions. Decide and proceed. When and only when the entire job is fully completed and verified, make the last line of your reply exactly: JOB COMPLETED. Do not print that line while work remains, while tests fail, or while you are blocked; explain the blocker instead, and do not wrap the line in quotes or backticks or put any text after it.",
       "request": {
         "body": {
           "temperature": 0.3
@@ -171,21 +187,25 @@ Add the `solver` agent to your `opencode.json(c)` using the native V2 shape:
 }
 ```
 
-Start a session with the `solver` agent and give it your task. It will keep going until it
+Start a session with the `endurance` agent and give it your task. It will keep going until it
 finishes or hits the cap.
 
 ## Configuration
 
-All knobs are constants at the top of `plugin/continue.ts`:
+All knobs are constants at the top of `plugin/endurance.ts`:
 
 | Constant | Default | Meaning |
 | --- | --- | --- |
-| `SCOPED_AGENT` | `"solver"` | The only agent the plugin will drive |
+| `SCOPED_AGENT` | `"endurance"` | The only agent the plugin will drive |
 | `MAX` | `25` | Max continuations per session before a hard stop |
 | `MARKER` | `"JOB COMPLETED"` | The exact line that ends the loop |
 
-State is stored per session under the `opencode.continue` metadata key; no external storage is
+State is stored per session under the `fmerizzi.endurance` metadata key. Older runs using
+`opencode.continue` are still read, but new writes use the new key. No external storage is
 used.
+
+The plugin registers as `fmerizzi.endurance` on the server and `fmerizzi.endurance.tui` in the
+TUI.
 
 ## FAQ
 
@@ -196,6 +216,10 @@ to *commit* to it as the final line of the reply.
 **Why use the idle hook instead of watching for idle?**
 Prompting after a session goes idle races OpenCode's background work and admission boundaries.
 The idle hook runs before idle, so the continuation belongs to the same execution.
+
+**Why is it called Endurance?**
+Because the plugin is about staying power: restarts, error recovery, long runs, and the
+statistics that show how much work went into them. *Resistenza* is the Italian name.
 
 **Can I switch models mid-session?**
 Yes. The plugin only pins the agent, never the model.

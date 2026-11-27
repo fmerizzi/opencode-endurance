@@ -1,13 +1,13 @@
 # How it works
 
-A deeper look at the internals of the `continue` plugin.
+A deeper look at the internals of the `Endurance` plugin.
 
 ## Event flow
 
 The plugin registers one session hook and a small event subscription:
 
 ```
-experimental.idle ─────────────► continue the solver before the session goes idle
+experimental.idle ─────────────► continue the endurance agent before the session goes idle
 session.execution.failed ──────► log, mark the run failed, no retry
 session.execution.interrupted ─► log; inactivity marks failed, user abort pauses
 session.deleted ───────────────► drop in-flight bookkeeping
@@ -52,7 +52,7 @@ The pure `decideIdle()` function walks these gates, in order:
    goal loop owns the session; ignore it.
 4. **Subagent gate** — if `event.background` contains a subagent, wait.
 5. **Agent gate** — the effective agent is `session.agent`, falling back to the last
-   assistant's agent. Anything other than `solver` is ignored. Switching away stops the loop;
+   assistant's agent. Anything other than `endurance` is ignored. Switching away stops the loop;
    switching back resumes it.
 6. **Current task** — the last real user message (one that does not start with
    `Continue where you left off.`) identifies the run. A new real user task resets the round
@@ -91,7 +91,8 @@ State lives in session metadata, not a process map:
 }
 ```
 
-It is stored under the `opencode.continue` key. Every write merges the current session metadata
+It is stored under the `fmerizzi.endurance` key; older runs using `opencode.continue` are still
+read. Every write merges the current session metadata
 first, so keys owned by other plugins (including `opencode.goal`) are preserved. Metadata is
 the source of truth for the TUI and for the round count.
 
@@ -120,7 +121,7 @@ to start the next turn. This avoids silently spending another 25 turns after a r
 ```
 
 Requiring the marker as the final line means the model has to commit to it — a passing mention
-mid-sentence can't end the run. The `solver` agent's system prompt states the same rule up
+mid-sentence can't end the run. The `endurance` agent's system prompt states the same rule up
 front, so it applies from the first turn rather than only after a continuation nudge.
 
 ## TUI status
@@ -129,9 +130,10 @@ The TUI half lives in `plugin/tui.tsx` and is a separate `@opencode/plugin/tui` 
 never talks to the server plugin directly; it derives everything from session data:
 
 - **Agent gate** — `session.agent`, falling back to the assistant after the latest prompt.
-  Anything other than `solver` renders nothing.
+  Anything other than `endurance` renders nothing.
 - **Child gate** — sessions with a `parentID` render nothing.
-- **Count** — `opencode.continue.round`; falls back to counting user and synthetic messages
+- **Count** — `fmerizzi.endurance.round`; older runs fall back to `opencode.continue`, then to
+  counting user and synthetic messages
   that start with `Continue where you left off.` for runs created before metadata existed.
 - **Done** — run status `done`, with the text marker as a fallback.
 - **Capped** — run status `capped` or `round >= max`.
@@ -153,7 +155,7 @@ The component subscribes to execution, idle, inbox, agent, status, usage, and
 transition. It registers at
 `before: "prompt.footer.file"` rather than `after: "prompt.footer.status"`. The TPS meter is an
 `after: "prompt.footer.status"` claim, so anchoring before the next footer sibling puts the
-continue status to its right without depending on plugin load order.
+Endurance status to its right without depending on plugin load order.
 
 ## Known failure visibility
 

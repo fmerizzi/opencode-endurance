@@ -1,5 +1,37 @@
 import { describe, expect, it } from "vitest"
-import { formatTokens, tokenTotal } from "../plugin/tui"
+import { formatTokens, readEnduranceState, tokenTotal } from "../plugin/tui"
+
+describe("readEnduranceState", () => {
+  it("reads the current metadata key", () => {
+    expect(
+      readEnduranceState({ "fmerizzi.endurance": { status: "running", round: 2 } }),
+    ).toMatchObject({ status: "running", round: 2 })
+  })
+
+  it("falls back to the legacy metadata key", () => {
+    expect(
+      readEnduranceState({ "opencode.continue": { status: "done", round: 4 } }),
+    ).toMatchObject({ status: "done", round: 4 })
+  })
+
+  it("prefers the current key when both exist", () => {
+    expect(
+      readEnduranceState({
+        "fmerizzi.endurance": { status: "done", round: 5 },
+        "opencode.continue": { status: "running", round: 1 },
+      }),
+    ).toMatchObject({ status: "done", round: 5 })
+  })
+
+  it("falls back when the current key is malformed", () => {
+    expect(
+      readEnduranceState({
+        "fmerizzi.endurance": { status: "weird" },
+        "opencode.continue": { status: "running", round: 3 },
+      }),
+    ).toMatchObject({ status: "running", round: 3 })
+  })
+})
 
 describe("tokenTotal", () => {
   it("is zero without usage", () => {

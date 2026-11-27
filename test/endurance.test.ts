@@ -1,19 +1,22 @@
 import { describe, expect, it } from "vitest"
 import {
   CONTINUE_PREFIX,
+  LEGACY_STATE_KEY,
   MAX,
   SCOPED_AGENT,
+  STATE_KEY,
   assistantText,
   decideIdle,
   isDone,
   lastPromptIndex,
   lastRealUserIndex,
   parseContinueState,
+  readContinueState,
   serializeContinueState,
   type ContinueState,
   type MessageLike,
   type SessionLike,
-} from "../plugin/continue"
+} from "../plugin/endurance"
 
 const user = (id: string, text: string): MessageLike => ({
   id,
@@ -135,6 +138,24 @@ describe("continue state", () => {
     expect(parseContinueState(undefined)).toBeUndefined()
     expect(parseContinueState({ status: "weird" })).toBeUndefined()
     expect(parseContinueState({ status: "running", round: 1 })).toBeUndefined()
+  })
+
+  it("reads state from the legacy metadata key", () => {
+    const legacy = serializeContinueState(state({ round: 3 }))
+    expect(readContinueState({ [LEGACY_STATE_KEY]: legacy })).toEqual(state({ round: 3 }))
+  })
+
+  it("prefers the new metadata key", () => {
+    const current = serializeContinueState(state({ round: 5 }))
+    const legacy = serializeContinueState(state({ round: 2 }))
+    expect(readContinueState({ [STATE_KEY]: current, [LEGACY_STATE_KEY]: legacy })?.round).toBe(5)
+  })
+
+  it("falls back to the legacy key when the new value is malformed", () => {
+    const legacy = serializeContinueState(state({ round: 3 }))
+    expect(
+      readContinueState({ [STATE_KEY]: { status: "weird" }, [LEGACY_STATE_KEY]: legacy })?.round,
+    ).toBe(3)
   })
 })
 
@@ -274,7 +295,7 @@ describe("decideIdle", () => {
     expect(decision.action).toBe("skip")
   })
 
-  it("ignores non-solver sessions", () => {
+  it("ignores non-endurance sessions", () => {
     const decision = decide({
       session: session({ agent: "build" }),
       messages: [user("u1", "task"), assistant("a1", "working")],

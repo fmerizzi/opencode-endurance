@@ -1,25 +1,60 @@
 {
-  "name": "continue-plugin",
+  "name": "opencode-endurance",
   "version": "0.4.0",
-  "description": "Auto-continues an OpenCode 2 agent until it declares the job done",
+  "description": "Endurance for OpenCode — keeps long-running agent tasks moving with restarts, error recovery, and run stats",
   "license": "MIT",
   "type": "module",
   "engines": {
     "opencode": ">=2.4.1"
   },
   "exports": {
-    ".": "./plugin/continue.ts",
+    ".": "./plugin/endurance.ts",
     "./tui": "./plugin/tui.tsx"
+  },
+  "files": [
+    "plugin",
+    "docs",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "ai",
+    "agent",
+    "automation",
+    "endurance",
+    "solver",
+    "long-running"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fmerizzi/opencode-endurance.git"
+  },
+  "homepage": "https://github.com/fmerizzi/opencode-endurance#readme",
+  "bugs": {
+    "url": "https://github.com/fmerizzi/opencode-endurance/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "deploy": "cp plugin/continue.ts \"$HOME/.config/opencode/plugins/continue.ts\" && mkdir -p \"$HOME/.config/opencode/plugins/continue-tui\" && cp plugin/tui.tsx \"$HOME/.config/opencode/plugins/continue-tui/tui.tsx\" && cp plugin/tui-package.json \"$HOME/.config/opencode/plugins/continue-tui/package.json\""
+    "deploy": "bash scripts/deploy.sh",
+    "prepublishOnly": "npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "@opencode/plugin": "^2.4.1"
+  },
+  "peerDependencies": {
+    "@opentui/core": ">=0.9.9",
+    "@opentui/solid": ">=0.9.9",
+    "solid-js": ">=1.9.0"
   },
   "devDependencies": {
     "@opencode/client": "^2.4.1",
-    "@opencode/plugin": "^2.4.1",
     "@opencode/theme": "^2.4.1",
     "@opentui/core": "^0.9.9",
     "@opentui/solid": "^0.9.9",

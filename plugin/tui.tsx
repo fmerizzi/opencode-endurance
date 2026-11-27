@@ -5,13 +5,14 @@ import { Show, createMemo, createSignal, onCleanup } from "solid-js"
 const MARKER = "JOB COMPLETED"
 const MAX = 25
 const CONTINUE_PREFIX = "Continue where you left off."
-const SCOPED_AGENT = "solver"
-const STATE_KEY = "opencode.continue"
+const SCOPED_AGENT = "endurance"
+const STATE_KEY = "fmerizzi.endurance"
+const LEGACY_STATE_KEY = "opencode.continue"
 
 type Assistant = Extract<SessionMessageInfo, { type: "assistant" }>
 type Idle = Extract<SessionMessageInfo, { type: "idle" }>
 
-type ContinueState = {
+export type ContinueState = {
   status?: string
   round?: number
   max?: number
@@ -48,37 +49,46 @@ function isDone(text: string): boolean {
   return lines.length > 0 && lines[lines.length - 1] === MARKER
 }
 
-function readState(session: SessionInfo | undefined): ContinueState | undefined {
-  const raw = session?.metadata?.[STATE_KEY]
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return
-  const value = raw as Record<string, unknown>
-  const status =
-    value.status === "running" ||
-    value.status === "done" ||
-    value.status === "capped" ||
-    value.status === "failed" ||
-    value.status === "paused"
-      ? value.status
-      : undefined
-  const round =
-    typeof value.round === "number" && Number.isFinite(value.round)
-      ? Math.max(0, Math.floor(value.round))
-      : undefined
-  const max =
-    typeof value.max === "number" && Number.isFinite(value.max) && value.max > 0
-      ? Math.floor(value.max)
-      : undefined
-  const started =
-    typeof value.started === "number" && Number.isFinite(value.started) ? value.started : undefined
-  return {
-    status,
-    round,
-    max,
-    started,
-    taskUserID: typeof value.taskUserID === "string" ? value.taskUserID : undefined,
-    reason: typeof value.reason === "string" ? value.reason : undefined,
-    error: typeof value.error === "string" ? value.error : undefined,
+export function readEnduranceState(
+  metadata: Record<string, unknown> | undefined,
+): ContinueState | undefined {
+  for (const key of [STATE_KEY, LEGACY_STATE_KEY]) {
+    const raw = metadata?.[key]
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) continue
+    const value = raw as Record<string, unknown>
+    const status =
+      value.status === "running" ||
+      value.status === "done" ||
+      value.status === "capped" ||
+      value.status === "failed" ||
+      value.status === "paused"
+        ? value.status
+        : undefined
+    if (status === undefined) continue
+    const round =
+      typeof value.round === "number" && Number.isFinite(value.round)
+        ? Math.max(0, Math.floor(value.round))
+        : undefined
+    const max =
+      typeof value.max === "number" && Number.isFinite(value.max) && value.max > 0
+        ? Math.floor(value.max)
+        : undefined
+    const started =
+      typeof value.started === "number" && Number.isFinite(value.started) ? value.started : undefined
+    return {
+      status,
+      round,
+      max,
+      started,
+      taskUserID: typeof value.taskUserID === "string" ? value.taskUserID : undefined,
+      reason: typeof value.reason === "string" ? value.reason : undefined,
+      error: typeof value.error === "string" ? value.error : undefined,
+    }
   }
+}
+
+function readState(session: SessionInfo | undefined): ContinueState | undefined {
+  return readEnduranceState(session?.metadata)
 }
 
 function goalActive(metadata: Record<string, unknown> | undefined): boolean {
@@ -296,7 +306,7 @@ function StatusView(props: { sessionID?: string }) {
     const stateStart = !newTask && active?.started ? active.started : undefined
     const start = messageStart ?? stateStart
 
-    // Tokens are scoped to the current solver run: everything the assistant spent
+    // Tokens are scoped to the current endurance run: everything the assistant spent
     // after the last real user prompt. Cache reads/writes are included to match
     // OpenCode's own TokenUsage.total().
     let tokens = 0
@@ -380,7 +390,7 @@ function StatusView(props: { sessionID?: string }) {
 }
 
 export default Plugin.define({
-  id: "continue.tui",
+  id: "fmerizzi.endurance.tui",
   setup(ctx) {
     return ctx.ui.slot({
       // The TPS meter claims `after: "prompt.footer.status"`. Anchoring

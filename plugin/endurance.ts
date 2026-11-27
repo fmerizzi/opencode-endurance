@@ -4,10 +4,13 @@ export const MARKER = "JOB COMPLETED"
 export const MAX = 25
 
 /** Only drive this agent. */
-export const SCOPED_AGENT = "solver"
+export const SCOPED_AGENT = "endurance"
 
-/** Session metadata key. Namespaced like the native `opencode.goal` state. */
-export const STATE_KEY = "opencode.continue"
+/** Session metadata key. Vendor-prefixed to avoid collisions with other plugins. */
+export const STATE_KEY = "fmerizzi.endurance"
+
+/** Previous metadata key, read for runs created before the rename. */
+export const LEGACY_STATE_KEY = "opencode.continue"
 
 export const CONTINUE_PREFIX = "Continue where you left off."
 
@@ -196,6 +199,12 @@ export function parseContinueState(raw: unknown): ContinueState | undefined {
   }
 }
 
+export function readContinueState(
+  metadata: Record<string, unknown> | undefined,
+): ContinueState | undefined {
+  return parseContinueState(metadata?.[STATE_KEY]) ?? parseContinueState(metadata?.[LEGACY_STATE_KEY])
+}
+
 /** JSON-safe state for session metadata. Optional fields are omitted, not set to undefined. */
 export function serializeContinueState(state: ContinueState): Record<string, string | number> {
   const value: Record<string, string | number> = {
@@ -325,14 +334,14 @@ function newBoot(): string {
 }
 
 export default Plugin.define({
-  id: "continue",
+  id: "fmerizzi.endurance",
   async setup(ctx) {
     const boot = newBoot()
     const locks = new Set<string>()
     const abort = new AbortController()
 
     const readState = (session: SessionLike): ContinueState | undefined =>
-      parseContinueState(session.metadata?.[STATE_KEY])
+      readContinueState(session.metadata)
 
     const writeState = async (sessionID: string, state: ContinueState) => {
       const latest = await ctx.session.get({ sessionID })
@@ -380,7 +389,7 @@ export default Plugin.define({
           case "skip":
             return
           case "wait":
-            console.log(`[continue] waiting: ${decision.reason} session=${sessionID}`)
+            console.log(`[endurance] waiting: ${decision.reason} session=${sessionID}`)
             return
           case "done":
             await writeState(sessionID, {
@@ -393,7 +402,7 @@ export default Plugin.define({
               reason: decision.reason,
               error: undefined,
             })
-            console.log(`[continue] done session=${sessionID} rounds=${decision.round ?? state?.round ?? 0}`)
+            console.log(`[endurance] done session=${sessionID} rounds=${decision.round ?? state?.round ?? 0}`)
             return
           case "capped":
             await writeState(sessionID, {
@@ -406,7 +415,7 @@ export default Plugin.define({
               reason: decision.reason,
               error: undefined,
             })
-            console.log(`[continue] capped session=${sessionID}`)
+            console.log(`[endurance] capped session=${sessionID}`)
             return
           case "failed":
             await writeState(sessionID, {
@@ -419,7 +428,7 @@ export default Plugin.define({
               reason: decision.reason,
               error: decision.reason,
             })
-            console.error(`[continue] failed session=${sessionID}: ${decision.reason}`)
+            console.error(`[endurance] failed session=${sessionID}: ${decision.reason}`)
             return
           case "recover":
           case "continue": {
@@ -431,7 +440,7 @@ export default Plugin.define({
                 sessionID,
                 text,
                 description,
-                metadata: { source: "continue", round },
+                metadata: { source: "endurance", round },
               })
             } catch (error) {
               const message = error instanceof Error ? error.message : String(error)
@@ -445,9 +454,9 @@ export default Plugin.define({
                 reason: "continuation admission failed",
                 error: message,
               }).catch((writeError) => {
-                console.error("[continue] failed to record admission error", writeError)
+                console.error("[endurance] failed to record admission error", writeError)
               })
-              console.error(`[continue] admission failed session=${sessionID}: ${message}`)
+              console.error(`[endurance] admission failed session=${sessionID}: ${message}`)
               return
             }
 
@@ -462,14 +471,14 @@ export default Plugin.define({
               error: undefined,
             })
             console.log(
-              `[continue] continuation ${round}/${MAX} session=${sessionID} ` +
+              `[endurance] continuation ${round}/${MAX} session=${sessionID} ` +
                 `action=${decision.action} reason=${decision.reason}`,
             )
             return
           }
         }
       } catch (error) {
-        console.error(`[continue] idle handler failed session=${sessionID}`, error)
+        console.error(`[endurance] idle handler failed session=${sessionID}`, error)
       } finally {
         locks.delete(sessionID)
       }
@@ -500,7 +509,7 @@ export default Plugin.define({
           updated: Date.now(),
         })
       } catch (writeError) {
-        console.error(`[continue] failed to record terminal state session=${sessionID}`, writeError)
+        console.error(`[endurance] failed to record terminal state session=${sessionID}`, writeError)
       }
     }
 
@@ -514,7 +523,7 @@ export default Plugin.define({
         if (event.type === "session.execution.failed") {
           const error = event.data.error
           console.error(
-            `[continue] execution failed session=${event.data.sessionID} ` +
+            `[endurance] execution failed session=${event.data.sessionID} ` +
               `type=${error.type}${error.status ? ` status=${error.status}` : ""} message=${error.message}`,
           )
           await markTerminal(event.data.sessionID, "failed", "execution failed", error.message)
@@ -523,7 +532,7 @@ export default Plugin.define({
 
         if (event.type === "session.execution.interrupted") {
           const reason = event.data.reason
-          console.log(`[continue] execution interrupted session=${event.data.sessionID} reason=${reason}`)
+          console.log(`[endurance] execution interrupted session=${event.data.sessionID} reason=${reason}`)
           if (reason === "inactivity") {
             await markTerminal(event.data.sessionID, "failed", "execution interrupted by inactivity")
           } else {
@@ -532,7 +541,7 @@ export default Plugin.define({
         }
       }
     })().catch((error) => {
-      if (!abort.signal.aborted) console.error("[continue] event stream failed", error)
+      if (!abort.signal.aborted) console.error("[endurance] event stream failed", error)
     })
 
     return async () => {

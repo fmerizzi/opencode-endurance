@@ -4,7 +4,7 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 plugins="${HOME}/.config/opencode/plugins"
 stamp="$(date +%Y%m%d-%H%M%S)"
-backup="${plugins}/backup-endurance-${stamp}"
+backup="${HOME}/.config/opencode/plugin-backups/endurance-${stamp}"
 
 mkdir -p "${plugins}/endurance-tui"
 
